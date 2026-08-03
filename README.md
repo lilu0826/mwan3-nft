@@ -45,8 +45,8 @@ opkg install luci-i18n-mwan3-zh-cn_*.ipk
 
 ## 🔗 上游代码源
 
-* 核心逻辑: [dl12345/mwan3](https://www.google.com/search?q=https://github.com/dl12345/mwan3)
-* LuCI 界面: [dl12345/luci-app-mwan3](https://www.google.com/search?q=https://github.com/dl12345/luci-app-mwan3)
+* 核心逻辑: [dl12345/mwan3](https://github.com/dl12345/mwan3)
+* LuCI 界面: [dl12345/luci-app-mwan3](https://github.com/dl12345/luci-app-mwan3)
 
 
 
