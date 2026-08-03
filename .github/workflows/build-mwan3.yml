@@ -1,0 +1,97 @@
+name: Build mwan3 nftables & LuCI IPK
+
+on:
+  workflow_dispatch:
+    inputs:
+      openwrt_ver:
+        description: 'OpenWrt 版本号 (例: 24.10.0 或 24.10.3)'
+        required: true
+        default: '24.10.0'
+      target_arch:
+        description: '目标架构 CPU 平台 (例: x86/64, ramips/mt7621, rockchip/armv8)'
+        required: true
+        default: 'x86/64'
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: 检查代码仓库
+        uses: actions/checkout@v4
+
+      - name: 格式化架构名称 (用于 Artifact 命名)
+        id: sanitize_arch
+        run: |
+          CLEAN_ARCH=$(echo "${{ github.event.inputs.target_arch }}" | tr '/' '-')
+          echo "clean_arch=${CLEAN_ARCH}" >> $GITHUB_OUTPUT
+
+      - name: 安装编译依赖环境
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential clang flex bison gawk gettext \
+            git libncurses5-dev libssl-dev python3-setuptools rsync unzip zlib1g-dev \
+            file wget ccache zstd
+
+      - name: 获取并解压 OpenWrt SDK
+        run: |
+          SDK_URL="https://downloads.openwrt.org/releases/${{ github.event.inputs.openwrt_ver }}/targets/${{ github.event.inputs.target_arch }}/"
+          echo "正在获取 SDK 下载页面: $SDK_URL"
+          
+          SDK_FILENAME=$(curl -sL $SDK_URL | grep -oE 'openwrt-sdk-[0-9a-zA-Z._-]+\.tar\.(zst|xz)' | head -n 1)
+          if [ -z "$SDK_FILENAME" ]; then
+            echo "错误: 未查找到对应的 SDK，请确认版本号和架构是否正确！"
+            exit 1
+          fi
+          
+          echo "下载 SDK: ${SDK_URL}${SDK_FILENAME}"
+          wget -q "${SDK_URL}${SDK_FILENAME}"
+          
+          mkdir -p sdk
+          tar -xf openwrt-sdk-*.tar.* --strip-components=1 -C sdk
+          rm -f openwrt-sdk-*.tar.*
+
+      - name: 拉取 mwan3 及 luci-app 源码并配置
+        run: |
+          cd sdk
+          # 1. 更新官方 Feeds 源
+          ./scripts/feeds update -a
+
+          # 2. 删除官方 Feeds 中旧版的 mwan3 源码
+          rm -rf feeds/packages/net/mwan3
+          rm -rf feeds/luci/applications/luci-app-mwan3
+
+          # 3. 将 nftables 版的 mwan3 放入 package，将 luci-app 替换进 feeds/luci/applications 目录
+          git clone --depth 1 https://github.com/dl12345/mwan3.git package/mwan3-nft
+          git clone --depth 1 https://github.com/dl12345/luci-app-mwan3.git feeds/luci/applications/luci-app-mwan3
+
+          # 4. 重新将 feeds 建立链接（此时 luci-app-mwan3 会正确链接到 package/feeds/luci/ 下，找到 luci.mk）
+          ./scripts/feeds install -a
+
+          # 5. 配置需要编译的包
+          echo "CONFIG_PACKAGE_mwan3=m" >> .config
+          echo "CONFIG_PACKAGE_luci-app-mwan3=m" >> .config
+          echo "CONFIG_PACKAGE_luci-i18n-mwan3-zh-cn=m" >> .config
+          
+          make defconfig
+
+      - name: 执行 IPK 编译
+        run: |
+          cd sdk
+          # 编译 mwan3 核心包和 LuCI 界面包
+          make package/mwan3-nft/compile V=s -j$(nproc)
+          make package/feeds/luci/luci-app-mwan3/compile V=s -j$(nproc)
+
+      - name: 整理打包编译产物
+        run: |
+          mkdir -p output
+          # 排除 dbgsym 调试符号包，仅提取最终安装包
+          find sdk/bin/packages/ -type f -name "*mwan3*.ipk" ! -name "*-dbgsym_*.ipk" -exec cp {} output/ \;
+          echo "打包完成，最终安装包如下："
+          ls -lh output/
+
+      - name: 上传 IPK Artifacts 产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: mwan3-nft-full-${{ github.event.inputs.openwrt_ver }}-${{ steps.sanitize_arch.outputs.clean_arch }}
+          path: output/*.ipk
